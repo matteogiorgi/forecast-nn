@@ -48,7 +48,9 @@ def set_seed(seed: int) -> None:
     random sampling inside numpy-based preprocessing to ease debugging
     and reproducibility.
     """
+    # Seed PyTorch's RNG (covers CUDA as well when available)
     torch.manual_seed(seed)
+    # Seed NumPy for deterministic preprocessing steps
     np.random.seed(seed)
 
 
@@ -59,9 +61,12 @@ def fetch_prices(cfg: ForecastConfig) -> pd.Series:
     validates the requested column, drops missing rows, and raises if nothing
     usable is returned to fail fast on bad inputs.
     """
+    # Pull historical OHLCV prices with corporate actions adjusted in-place
     df = yf.download(cfg.ticker, period=cfg.period, auto_adjust=True, progress=False)
+    # Ensure the requested price column exists before proceeding
     if cfg.price_col not in df:
         raise ValueError(f"Column {cfg.price_col} not found in downloaded data.")
+    # Drop rows with missing values to avoid NaNs in downstream math
     series = df[cfg.price_col].dropna()
     if series.empty:
         raise ValueError("No data downloaded; check ticker or period.")
@@ -74,6 +79,7 @@ def compute_log_returns(prices: pd.Series) -> np.ndarray:
     Applies log-differencing to stabilize variance and removes the leading NaN
     produced by diff, returning a contiguous float32 numpy array.
     """
+    # Log-difference the price series and remove the leading NaN from diff
     returns = np.log(prices).diff().dropna()
     return returns.to_numpy(dtype=np.float32)
 
@@ -89,7 +95,9 @@ def make_windows(
     """
     X, y = [], []
     for t in range(lookback, len(series) - horizon + 1):
+        # Use the previous `lookback` points as the feature window
         X.append(series[t - lookback : t])
+        # Predict the value `horizon` steps ahead as the target
         y.append(series[t + horizon - 1])
     return np.array(X, dtype=np.float32), np.array(y, dtype=np.float32)
 
@@ -102,11 +110,13 @@ def chronological_split(
     Preserves temporal ordering (no shuffling) to avoid lookahead bias, and
     validates that the provided fractions leave room for a test segment.
     """
+    # Total number of available samples
     n = len(X)
     if not 0 < train_frac < 1 or not 0 <= val_frac < 1:
         raise ValueError("train_frac and val_frac must be in (0,1).")
     if train_frac + val_frac >= 1:
         raise ValueError("train_frac + val_frac must be < 1 to leave test data.")
+    # Compute boundaries for contiguous train and validation segments
     train_end = int(train_frac * n)
     val_end = int((train_frac + val_frac) * n)
     return (
@@ -134,6 +144,7 @@ def standardize_features(
         return x.reshape(len(x), -1)
 
     scaler = StandardScaler()
+    # Fit scaler on training data only to avoid leakage
     X_train_s = scaler.fit_transform(to_2d(X_train))
     return (
         X_train_s,
@@ -268,9 +279,12 @@ def train_model(
     for epoch in range(1, epochs + 1):
         model.train()
         for xb, yb in loaders["train"]:
+            # Push batch to device for acceleration if available
             xb, yb = xb.to(device), yb.to(device)
+            # Forward pass and compute MSE loss
             pred = model(xb)
             loss = loss_fn(pred, yb)
+            # Standard backward pass and optimizer step
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -279,6 +293,7 @@ def train_model(
         with torch.no_grad():
             val_losses = []
             for xb, yb in loaders["val"]:
+                # Evaluate on validation split without gradient tracking
                 xb, yb = xb.to(device), yb.to(device)
                 val_pred = model(xb)
                 val_losses.append(loss_fn(val_pred, yb).item())
@@ -311,13 +326,17 @@ def evaluate(
     losses = []
     with torch.no_grad():
         for xb, yb in loader:
+            # Keep tensors on the selected device during evaluation
             xb, yb = xb.to(device), yb.to(device)
+            # Forward pass without tracking gradients
             out = model(xb)
             preds.append(out.squeeze(1).cpu().numpy())
             trues.append(yb.squeeze(1).cpu().numpy())
+            # Track per-batch loss for optional diagnostics
             losses.append(loss_fn(out, yb).item())
     pred_arr = np.concatenate(preds)
     true_arr = np.concatenate(trues)
+    # Compute regression metrics over the full concatenated arrays
     mse = float(np.mean((pred_arr - true_arr) ** 2))
     mae = float(np.mean(np.abs(pred_arr - true_arr)))
     return (pred_arr, true_arr, mse, mae)
@@ -363,20 +382,27 @@ def run(cfg: ForecastConfig) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
 
+    # 1) Download and clean the raw price history
     prices = fetch_prices(cfg)
+    # 2) Convert prices to stationary-ish log returns
     returns = compute_log_returns(prices)
+    # 3) Assemble overlapping lookback windows and their targets
     X, y = make_windows(returns, cfg.lookback, cfg.horizon)
     if len(X) == 0:
         raise ValueError("Not enough data to build any training windows.")
 
+    # 4) Chronologically split windows into train/val/test sets
     X_train, y_train, X_val, y_val, X_test, y_test = chronological_split(
         X, y, train_frac=cfg.train_frac, val_frac=cfg.val_frac
     )
+    # 5) Fit scaler on training data and transform every split to zero-mean/unit-variance
     X_train_s, X_val_s, X_test_s, _ = standardize_features(X_train, X_val, X_test)
+    # 6) Wrap splits in PyTorch DataLoaders for batching
     loaders = build_loaders(
         X_train_s, y_train, X_val_s, y_val, X_test_s, y_test, batch_size=cfg.batch_size
     )
 
+    # 7) Initialize the MLP regressor and train with early stopping
     model = MLP(cfg.lookback, cfg.hidden_sizes, cfg.dropout).to(device)
     train_model(
         model=model,
@@ -388,12 +414,14 @@ def run(cfg: ForecastConfig) -> None:
         patience=cfg.patience,
     )
 
+    # 8) Evaluate on the held-out test set and report metrics
     test_pred, test_true, mse, mae = evaluate(model, loaders["test"], device)
     print(f"TEST  MSE={mse:.6f}  MAE={mae:.6f}")
     print(
         f"TEST  Directional accuracy: {directional_accuracy(test_pred, test_true):.3f}"
     )
 
+    # 9) Optionally visualize prediction alignment over time
     if cfg.plot:
         plot_predictions(test_true, test_pred, cfg)
 
