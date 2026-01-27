@@ -165,7 +165,16 @@ def build_loaders(
         align with the regression head output.
         """
         X_t = torch.tensor(X, dtype=torch.float32)
-        y_t = torch.tensor(y, dtype=torch.float32).unsqueeze(1)
+
+        # Originally was:
+        # y_t = torch.tensor(y, dtype=torch.float32).unsqueeze(1)
+        #
+        # But there was a warning coming from a target tensor with an extra dimension.
+        # I made build_loaders() robust by flattening y to 1D before adding the (N, 1) column.
+        # That prevents y from becoming (N, 1, 1) if it was already column-shaped.
+
+        # Ensure y is 1D before adding the column dimension:
+        y_t = torch.tensor(np.asarray(y).reshape(-1), dtype=torch.float32).unsqueeze(1)
         return TensorDataset(X_t, y_t)
 
     return {

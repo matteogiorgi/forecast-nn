@@ -1,0 +1,56 @@
+classDiagram
+class ForecastConfig {
+  +str ticker
+  +str period
+  +str price_col
+  +int lookback
+  +int horizon
+  +float train_frac
+  +float val_frac
+  +int batch_size
+  +int epochs
+  +float lr
+  +float weight_decay
+  +int patience
+  +Sequence hidden_sizes
+  +float dropout
+  +int seed
+  +bool plot
+}
+
+class MLP {
+  +__init__(lookback, hidden_sizes, dropout)
+  +forward(x)
+}
+
+class EarlyStopper {
+  +int patience
+  +float best_loss
+  +dict best_state
+  +int remaining
+  +__init__(patience)
+  +step(val_loss, model) bool
+  +restore_best(model)
+}
+
+class Module {
+  <<module>>
+  +set_seed(seed)
+  +fetch_prices(cfg)
+  +compute_log_returns(prices)
+  +make_windows(series, lookback, horizon)
+  +chronological_split(X, y, train_frac, val_frac)
+  +standardize_features(X_train, X_val, X_test)
+  +build_loaders(X_train, y_train, X_val, y_val, X_test, y_test, batch_size)
+  +train_model(model, loaders, device, epochs, lr, weight_decay, patience)
+  +evaluate(model, loader, device)
+  +directional_accuracy(preds, trues)
+  +plot_predictions(test_true, test_pred, cfg)
+  +run(cfg)
+  +parse_args()
+}
+
+Module --> ForecastConfig : uses
+Module --> MLP : builds
+Module --> EarlyStopper : uses
+EarlyStopper --> MLP : stores state for

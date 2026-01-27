@@ -1,0 +1,214 @@
+<h1 id="forecasting">Forecasting</h1>
+<h2 id="overview">Overview</h2>
+<ul>
+<li>This script is a small, modular time-series forecasting pipeline for
+next-step log returns of a stock ticker.</li>
+<li>Data is pulled via <code>yfinance</code>, transformed into log
+returns, windowed into supervised samples, standardized, and fed into a
+simple MLP regressor in PyTorch.</li>
+<li>It uses chronological splitting (train/val/test), early stopping,
+and optional plotting.</li>
+</ul>
+<h2 id="configuration">Configuration</h2>
+<ul>
+<li><code>ForecastConfig</code> (dataclass)
+<ul>
+<li>Role: Centralizes all tunable hyperparameters and runtime
+settings.</li>
+<li>Fields cover data source (<code>ticker</code>, <code>period</code>,
+<code>price_col</code>), modeling (<code>lookback</code>,
+<code>horizon</code>, <code>hidden_sizes</code>, <code>dropout</code>),
+training (<code>batch_size</code>, <code>epochs</code>, <code>lr</code>,
+<code>weight_decay</code>, <code>patience</code>), split ratios, random
+seed, and plotting toggle.</li>
+<li>Comment: Good single-source configuration object; easy to extend for
+additional features.</li>
+</ul></li>
+</ul>
+<h2 id="data-utilities">Data Utilities</h2>
+<ul>
+<li><code>set_seed(seed: int) -&gt; None</code>
+<ul>
+<li>Purpose: Ensures reproducibility across NumPy and
+<code>PyTorch</code> randomness.</li>
+<li>Comment: Only covers CPU seeds; if you later use CUDA
+deterministically, you may want to set
+<code>torch.cuda.manual_seed_all</code> and configure deterministic
+flags.</li>
+</ul></li>
+<li><code>fetch_prices(cfg: ForecastConfig) -&gt; pd.Series</code>
+<ul>
+<li>Purpose: Downloads adjusted OHLCV data via Yahoo Finance and returns
+the chosen price column.</li>
+<li>Comment: Uses <code>auto_adjust=True</code> to account for
+splits/dividends. It validates column presence and emptiness.</li>
+</ul></li>
+<li><code>compute_log_returns(prices: pd.Series) -&gt; np.ndarray</code>
+<ul>
+<li>Purpose: Converts a price series to log returns for modeling
+stability.</li>
+<li>Comment: Returns <code>float32</code> NumPy array for efficient
+Torch ingestion.</li>
+</ul></li>
+<li><code>make_windows(series: np.ndarray, lookback: int, horizon: int) -&gt; Tuple[np.ndarray, np.ndarray]</code>
+<ul>
+<li>Purpose: Creates supervised learning samples from a 1D series.</li>
+<li>Comment: Produces <code>X</code> with shape (<code>n_samples</code>,
+<code>lookback</code>) and y with shape (<code>n_samples</code>), where
+<code>y</code> is the value <code>horizon</code> steps ahead.</li>
+</ul></li>
+<li><code>chronological_split(X, y, train_frac, val_frac) -&gt; Tuple[np.ndarray, ...]</code>
+<ul>
+<li>Purpose: Splits data into train/val/test in time order.</li>
+<li>Comment: Avoids leakage by not shuffling; validates that test set
+exists.</li>
+</ul></li>
+<li><code>standardize_features(X_train, X_val, X_test) -&gt; Tuple[np.ndarray, np.ndarray, np.ndarray, StandardScaler]</code>
+<ul>
+<li>Purpose: Fits a <code>StandardScaler</code> on training data only
+and applies to all splits.</li>
+<li>Comment: Flattens to 2D before scaling; keeps scaler for potential
+inverse transforms.</li>
+</ul></li>
+<li><code>build_loaders(...) -&gt; Dict[str, DataLoader]</code>
+<ul>
+<li>Purpose: Wraps split arrays into PyTorch DataLoaders.</li>
+<li>Comment: Targets are reshaped to (<code>N</code>, <code>1</code>) to
+match a single-output regressor. Shuffling only applies to
+training.</li>
+</ul></li>
+</ul>
+<h2 id="model-definition">Model Definition</h2>
+<ul>
+<li><code>class MLP(nn.Module)</code>
+<ul>
+<li>Purpose: A fully-connected regressor over flattened lookback
+windows.</li>
+<li>Structure: Linear → ReLU → (Dropout) for each hidden layer, final
+Linear to 1 output.</li>
+<li>Comment: Suitable for small baseline; no explicit temporal modeling
+beyond the window.</li>
+<li><code>__init__(lookback, hidden_sizes, dropout)</code>
+<ul>
+<li>Comment: Builds layers dynamically based on hidden_sizes, with
+optional dropout.</li>
+</ul></li>
+<li><code>forward(x)</code>
+<ul>
+<li>Comment: Straightforward forward pass through the sequential
+stack.</li>
+</ul></li>
+</ul></li>
+</ul>
+<h2 id="training">Training</h2>
+<ul>
+<li><code>class EarlyStopper</code>
+<ul>
+<li>Purpose: Implements early stopping based on validation loss.</li>
+<li>Comment: Stores the best model weights and restores them at the
+end.</li>
+<li><code>__init__(patience)</code>
+<ul>
+<li>Comment: Initializes tracking state and patience counter.</li>
+</ul></li>
+<li><code>step(val_loss, model) -&gt; bool</code>
+<ul>
+<li>Comment: Updates the best checkpoint if validation improves;
+otherwise decrements patience. Returns True when training should
+stop.</li>
+</ul></li>
+<li><code>restore_best(model)</code>
+<ul>
+<li>Comment: Loads the best saved weights into the model if any were
+recorded.</li>
+</ul></li>
+</ul></li>
+<li><code>train_model(model, loaders, device, epochs, lr, weight_decay, patience) -&gt; None</code>
+<ul>
+<li>Purpose: Trains the model with AdamW and early stopping.</li>
+<li>Comment: Uses MSELoss; prints validation loss every 10 epochs;
+restores best checkpoint after stopping.</li>
+</ul></li>
+</ul>
+<h2 id="evaluation-visualization">Evaluation &amp; Visualization</h2>
+<ul>
+<li><code>evaluate(model, loader, device) -&gt; Tuple[np.ndarray, np.ndarray]</code>
+<ul>
+<li>Purpose: Computes predictions and regression metrics on a data
+split.</li>
+<li>Comment: Returns prediction array, true array, MSE, and MAE.
+Internally aggregates batches and computes metrics on NumPy arrays.</li>
+</ul></li>
+<li><code>directional_accuracy(preds, trues) -&gt; float</code>
+<ul>
+<li>Purpose: Measures sign agreement between predictions and
+targets.</li>
+<li>Comment: Provides a simple “up/down” accuracy independent of
+magnitude.</li>
+</ul></li>
+<li><code>plot_predictions(test_true, test_pred, cfg) -&gt; None</code>
+<ul>
+<li>Purpose: Plots true vs predicted test returns.</li>
+<li>Comment: Simple overlay plot for sanity checking; labeled with
+ticker.</li>
+</ul></li>
+</ul>
+<h2 id="orchestration">Orchestration</h2>
+<ul>
+<li><code>run(cfg: ForecastConfig) -&gt; None</code>
+<ul>
+<li>Purpose: End-to-end pipeline.</li>
+<li>Flow:
+<ol type="1">
+<li>Seed RNGs and choose device.</li>
+<li>Download prices and compute log returns.</li>
+<li>Window data for supervised learning.</li>
+<li>Split chronologically.</li>
+<li>Standardize features and build DataLoaders.</li>
+<li>Train MLP with early stopping.</li>
+<li>Evaluate on test set and print MSE/MAE + directional accuracy.</li>
+<li>Optionally plot predictions.</li>
+</ol></li>
+<li>Comment: Raises early if not enough data to form windows.</li>
+</ul></li>
+<li><code>parse_args() -&gt; ForecastConfig</code>
+<ul>
+<li>Purpose: CLI interface for configuring the run.</li>
+<li>Comment: Parses args with defaults; converts
+<code>hidden_sizes</code> list to tuple.</li>
+</ul></li>
+<li><code>if __name__ == "__main__": run(parse_args())</code>
+<ul>
+<li>Comment: Standard CLI entry point.</li>
+</ul></li>
+</ul>
+<h2 id="code-structure">Code Structure</h2>
+<p><img src="diagram.svg" width="40%"/></p>
+<h2 id="output-draft">Output Draft</h2>
+<pre><code>Using device: cpu
+epoch  10  val_mse=0.000704
+epoch  20  val_mse=0.000494
+epoch  30  val_mse=0.000413
+epoch  40  val_mse=0.000354
+epoch  50  val_mse=0.000318
+epoch  60  val_mse=0.000304
+epoch  70  val_mse=0.000288
+epoch  80  val_mse=0.000277
+epoch  90  val_mse=0.000270
+epoch 100  val_mse=0.000270
+epoch 110  val_mse=0.000271
+Early stopping.
+TEST  MSE=0.000510  MAE=0.015613
+TEST  Directional accuracy: 0.516</code></pre>
+<ul>
+<li>Looks good—training is stable and early stopping kicked in around
+epoch 110.</li>
+<li>Test metrics are reasonable for next-step returns (very noisy), and
+directional accuracy is ~0.51, which is close to coin-flip.</li>
+<li>If you want to try improving signal, I can suggest a few options:
+<ol type="1">
+<li>Increase horizon (e.g., 5–10) and compare.</li>
+<li>Add features (volume, volatility, moving averages).</li>
+<li>Try a simple recurrent model (GRU/LSTM).</li>
+</ol></li>
+</ul>
