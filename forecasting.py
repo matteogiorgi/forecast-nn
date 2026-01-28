@@ -1,6 +1,7 @@
 # A small, modular time-series forecasting script.
 # Install prerequisites locally if needed: yfinance torch numpy pandas scikit-learn matplotlib
 
+
 import argparse
 from dataclasses import dataclass
 from typing import Dict, Iterable, Sequence, Tuple
@@ -15,9 +16,10 @@ from torch.utils.data import DataLoader, TensorDataset
 import yfinance as yf
 
 
-# ----------------------------
-# Configuration
-# ----------------------------
+# CONFIGURATION
+# ¯¯¯¯¯¯¯¯¯¯¯¯¯
+
+
 @dataclass
 class ForecastConfig:
     ticker: str = "AAPL"
@@ -38,9 +40,10 @@ class ForecastConfig:
     plot: bool = False
 
 
-# ----------------------------
-# Data utilities
-# ----------------------------
+# DATA UTILITIES
+# ¯¯¯¯¯¯¯¯¯¯¯¯¯¯
+
+
 def set_seed(seed: int) -> None:
     """Seed both torch and numpy to make every stochastic step repeatable.
 
@@ -190,9 +193,10 @@ def build_loaders(
     }
 
 
-# ----------------------------
-# Model definition
-# ----------------------------
+# MODEL DEFINITION
+# ¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯
+
+
 class MLP(nn.Module):
     def __init__(self, lookback: int, hidden_sizes: Sequence[int], dropout: float):
         """Simple feedforward regressor over flattened lookback windows.
@@ -217,9 +221,10 @@ class MLP(nn.Module):
         return self.net(x)
 
 
-# ----------------------------
-# Training loop with early stopping
-# ----------------------------
+# TRAINING LOOP WITH EARLY STOPPING
+# ¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯
+
+
 class EarlyStopper:
     def __init__(self, patience: int):
         """Track best validation loss and decide when to stop training.
@@ -303,9 +308,10 @@ def train_model(
     stopper.restore_best(model)
 
 
-# ----------------------------
-# Evaluation and visualization
-# ----------------------------
+# EVALUATION AND VISUALIZATION
+# ¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯
+
+
 def evaluate(
     model: nn.Module, loader: DataLoader, device: torch.device
 ) -> Tuple[np.ndarray, np.ndarray]:
@@ -358,9 +364,10 @@ def plot_predictions(
     plt.show()
 
 
-# ----------------------------
-# Orchestration
-# ----------------------------
+# ORCHESTRATION
+# ¯¯¯¯¯¯¯¯¯¯¯¯¯
+
+
 def run(cfg: ForecastConfig) -> None:
     """End-to-end pipeline: fetch data, train forecaster, evaluate, and optionally plot.
 
@@ -488,6 +495,9 @@ def parse_args() -> ForecastConfig:
         plot=args.plot,
     )
 
+
+# RUN MAIN
+# ¯¯¯¯¯¯¯¯
 
 if __name__ == "__main__":
     run(parse_args())
